@@ -259,10 +259,15 @@ def parse_ab(lines):
     a.n_groups=int(g(2,8)); a.n_ap_per_group=int(g(3,10)); a.n_subs_per_ap=int(g(4,10)); a.seed=int(g(5))
     a.group_diameter_px=g(6,80); a.min_dist_group_px=g(7,60); a.min_dist_ap_px=g(8,10)
     a.ap_coords=[]
-    for gi in range(a.n_groups):
-        xs=_nums(lines[11+3*gi].split('X=')[0]) if 11+3*gi<len(lines) else []
+    # Оригинал читает ВСЕ блоки групп, присутствующие в файле (в (ЛР-2_2) их 8
+    # при заголовке n_groups=2, и rez суммирует АЛ по всем 8) — не ограничиваем заголовком.
+    gi=0
+    while 11+3*gi < len(lines):
+        xs=_nums(lines[11+3*gi].split('X=')[0])
         ys=_nums(lines[12+3*gi].split('Y=')[0]) if 12+3*gi<len(lines) else []
+        if not xs: break
         a.ap_coords.append([(int(xs[i]),int(ys[i])) for i in range(min(len(xs),len(ys)))])
+        gi+=1
     a.ag_to_uk=[]
     for l in lines:
         if l.strip().startswith('Номер УК:'):

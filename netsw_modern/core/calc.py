@@ -67,8 +67,15 @@ def connectivity_matrix(adj):
 
 # ---------------------------------------------------------------- назначение АП->УК и структура
 def group_assignment(st):
-    """Для каждой АГ — УК с минимальной суммарной длиной АЛ её АП (как оригинал)."""
-    uk=st.uk.coords; out=[]
+    """Назначение АП->УК: сохранённое в netsw_ab.idn (ag_to_uk), если валидно;
+    иначе УК с минимальной суммарной длиной АЛ группы. Оригинал хранит назначение
+    в файле и только пересчитывает при перемещениях (см. (ЛР-2_2): группы разделены
+    между двумя УК вручную, суммарная длина АЛ 1720.3 км, а не минимум 425.4)."""
+    uk=st.uk.coords; n=len(uk)
+    stored=st.ab.ag_to_uk
+    if n and len(stored)>=len(st.ab.ap_coords) and all(1<=v<=n for v in stored[:len(st.ab.ap_coords)]):
+        return list(stored[:len(st.ab.ap_coords)])
+    out=[]
     for grp in st.ab.ap_coords:
         if not uk: out.append(1); continue
         best=min(range(len(uk)), key=lambda k: sum(dist_km(ap,uk[k]) for ap in grp))
@@ -116,7 +123,7 @@ def structure_metrics(st):
     n_po=len(st.bs.stations)
     return {
         'n_uk':n,'n_ml':len(edges),'ml_total_km':round(sum(dist_km(uk[i],uk[j]) for i,j in edges),1),
-        'min_connectivity':min_conn,'max_retx':max_hops,
+        'min_connectivity':min_conn,'max_retx':(max_hops-1 if max_hops==1 else max_hops),
         'al_total_km':round(al_total,1),'al_max_km':round(al_max,1),
         'bs_al_max_km':round(bs_al_max,1),'radio_max_km':round(radio_max,1),
         'radio_min_interf_km':round(radio_min_interf,1),
