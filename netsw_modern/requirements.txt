@@ -1,0 +1,9 @@
+# Современное окружение (ПК): ядро+API
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pydantic>=2.6
+# тесты
+pytest>=8
+httpx>=0.27
+# GUI (отложено, см. PLAN.md в корне репозитория):
+# PyQt6>=6.6
