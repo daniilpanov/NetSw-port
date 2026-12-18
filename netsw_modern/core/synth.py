@@ -5,36 +5,46 @@ from .model import PX_KM, MAP_W, MAP_H
 from .calc import dist_km, connectivity_matrix, adjacency_list
 
 class DelphiRandom:
-    """Детерминированный ГСЧ (линейный конгруэнтный, как Delphi Random*):
-    seed = seed*134775813 + 1; выдача — старшие биты. Точная повторная расстановка
-    АП оригинала не воспроизводится (алгоритм размещения закрыт) — генерирует
-    детерминированную расстановку по документированым ограничениям."""
-    def __init__(self, seed): self.s=int(seed)&0xFFFFFFFF or 1
+    """Точный алгоритм Delphi System.Random (восстановлен по коду 0x4030C4):
+    RandSeed = RandSeed*134775813 + 1;  Random(n) = (RandSeed * n) >> 32 (беззнаковое)."""
+    def __init__(self, seed): self.s=int(seed)&0xFFFFFFFF
     def next(self):
         self.s=(self.s*134775813+1)&0xFFFFFFFF
         return self.s
     def randrange(self,n):
-        if n<=1: return 0
+        if n<=0: return 0
         self.next()
-        return (self.s>>16)%n
+        return ((self.s*n)&0xFFFFFFFFFFFFFFFF)>>32
     def uniform(self,a,b):
         self.next(); return a+(b-a)*((self.s>>8)/16777216.0)
 
 def generate_ap(seed, n_groups=8, n_ap=10, diameter=80, min_group=60, min_ap=10):
-    rng=DelphiRandom(seed); groups=[]; centers=[]
-    tries=0
-    while len(centers)<n_groups and tries<10000:
-        tries+=1
-        cx=rng.randrange(MAP_W); cy=rng.randrange(MAP_H)
-        if all(math.hypot(cx-x,cy-y)>=min_group for x,y in centers):
-            centers.append((cx,cy)); aps=[]; atries=0
-            while len(aps)<n_ap and atries<1000:
-                atries+=1
-                x=int(min(max(cx+rng.uniform(-diameter/2,diameter/2),0),MAP_W-1))
-                y=int(min(max(cy+rng.uniform(-diameter/2,diameter/2),0),MAP_H-1))
-                if all(math.hypot(x-x2,y-y2)>=min_ap for x2,y2 in aps): aps.append((x,y))
-            while len(aps)<n_ap: aps.append((cx,cy))
-            groups.append(aps)
+    """Точная реконструкция генератора расстановки АП (процедура 0x4D93C4).
+    Кандидат: X=Random(790), Y=Random(490) (в оригинале Y хранится +50 экранного смещения,
+    в логических координатах файла это Y=Random(490)).
+    Условия принятия: внутри группы — min_ap < dist <= diameter до каждого принятого АП группы;
+    к АП предыдущих групп — dist > min_group. При >=100000 неудачных попыток кандидат
+    принимается без условий. Сверено байт-в-байт с netsw_ab.idn (seed=11101)."""
+    rng=DelphiRandom(seed); groups=[]
+    for _g in range(n_groups):
+        grp=[]; prev=[p for gg in groups for p in gg]
+        for _ap in range(n_ap):
+            tries=0
+            while True:
+                x=rng.randrange(790); y=rng.randrange(490)
+                valid=True
+                for (px,py) in grp:
+                    d2=(x-px)**2+(y-py)**2
+                    if d2<=min_ap*min_ap or d2>diameter*diameter:
+                        if tries<100000: tries+=1; valid=False; break
+                if valid:
+                    for (px,py) in prev:
+                        d2=(x-px)**2+(y-py)**2
+                        if d2<=min_group*min_group:
+                            if tries<100000: tries+=1; valid=False
+                            break
+                if valid: grp.append((x,y)); break
+        groups.append(grp)
     return groups
 
 def optimal_uk_point(points_px, criterion='min_sum'):

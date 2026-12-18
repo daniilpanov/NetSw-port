@@ -142,8 +142,13 @@ def media_params(st, media):
         'p_fail_per_km':0.0,'cost_km_mbps':0.0,'cost_kit':m.cost_kit,'p_fail_kit':m.p_fail_kit,'max_speed_mbps':m.max_speed_mbps}
     return {'p_per_km':0.0,'norm_km':2500.0,'p_fail_per_km':0.0,'cost_km_mbps':0.0,'cost_kit':0.0,'p_fail_kit':0.0,'max_speed_mbps':0.0}
 
-def p_bit_seg(st, media, length_km):
-    p=media_params(st,media)['p_per_km']*length_km
+def p_bit_seg(st, media, length_km, speed_kbps=None):
+    mp=media_params(st,media)
+    if media>=4 and speed_kbps:
+        from .helpers import pb_xdsl
+        return min(pb_xdsl(mp['p_per_km']*mp['norm_km'], mp['norm_km'], mp['max_speed_mbps']*1000.0,
+                            length_km, speed_kbps, st.const.cable_atten_db_km),0.5)
+    p=mp['p_per_km']*length_km
     return min(p,0.5)
 
 # ---------------------------------------------------------------- кадрирование
@@ -282,10 +287,8 @@ def _erlang_c_sojourn(lam_f, t_service_single, c_servers):
     rho=lam_f/(c_servers*mu) if mu>0 else float('inf')
     if rho>=1: return None, rho
     a=lam_f/mu
-    # вероятность ожидания Erlang-C
-    num=a**c_servers/(math.factorial(c_servers)*(1-rho))
-    s=sum(a**k/math.factorial(k) for k in range(c_servers))
-    Pc=num/(s+num) if (s+num)>0 else 0.0
+    from .helpers import erlang_c_wait_prob
+    Pc=erlang_c_wait_prob(c_servers,a)
     wait=Pc*t_service_single/(c_servers*(1-rho))
     return t_service_single+wait, rho
 
@@ -378,8 +381,8 @@ def route_quality(st, met, route_au, mobile_kind=None):
     N=max(met['max_retx'],1)
     al_lp=st.var_net.al[au.al_number]; ml_lp=st.var_net.ml[au.ml_group]
     Lml_max=max_edge_km(met)
-    p_al=p_bit_seg(st,al_lp.media,met['al_max_km'])
-    p_ml=p_bit_seg(st,ml_lp.media,Lml_max)
+    p_al=p_bit_seg(st,al_lp.media,met['al_max_km'],al_lp.channel_speed_kbps*al_lp.n_channels)
+    p_ml=p_bit_seg(st,ml_lp.media,Lml_max,ml_lp.channel_speed_kbps*ml_lp.n_channels)
     if svc in ('speech','video'): msg_bits=rq.msg_volume*60*au.au_speed_kbps*1000
     else: msg_bits=rq.msg_volume*1024*8
     segments=[]
@@ -395,7 +398,7 @@ def route_quality(st, met, route_au, mobile_kind=None):
         vp=st.var_po
         tech_r=vp.tech_ta if mobile_kind=='MTA' else vp.tech_sa
         p_radio,_info=radio_p_bit(st, met['radio_max_km'], mobile_kind)
-        p_bsal=p_bit_seg(st, st.var_net.bs_al[1].media, met['bs_al_max_km'])
+        p_bsal=p_bit_seg(st, st.var_net.bs_al[1].media, met['bs_al_max_km'], st.var_net.bs_al[1].channel_speed_kbps*st.var_net.bs_al[1].n_channels)
         segments.append({'name':'РК','media':None,'length_km':met['radio_max_km'],'p_bit':p_radio,'tech':tech_r})
         segments.append({'name':'АЛ-БС','media':st.var_net.bs_al[1].media,'length_km':met['bs_al_max_km'],'p_bit':p_bsal,'tech':st.var_net.bs_al[1].tech})
     segments.append({'name':'АЛ','media':al_lp.media,'length_km':met['al_max_km'],'p_bit':p_al,'tech':au.al_tech,'count':2})

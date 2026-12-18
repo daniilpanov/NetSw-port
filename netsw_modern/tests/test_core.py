@@ -5,6 +5,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 import pytest
 from core.state import default_state
 from core import calc, ip as ipmod, stp as stpmod, rrl, radio, control, synth
+from core import helpers as hx
 
 @pytest.fixture(scope='module')
 def st(): return default_state()
@@ -60,6 +61,10 @@ def test_synth_connectivity(st):
 def test_generate_ap_deterministic(st):
     g1=synth.generate_ap(347021,8,10); g2=synth.generate_ap(347021,8,10)
     assert g1==g2 and len(g1)==8 and all(len(x)==10 for x in g1)
+
+def test_generate_ap_exact_seed11101(st):
+    # эталон: координаты из ЛР-1/Netsw/netsw_ab.idn (seed=11101), восстановлены из кода 0x4D93C4
+    assert synth.generate_ap(11101,8,10)==st.ab.ap_coords
 
 # ------------------------------------------------ ЛР-2/ЛР-4 свипы
 def test_sweep_monotonic(st, met):
@@ -188,3 +193,20 @@ def test_api_smoke(st):
     sw=c.post('/sweeps',json={'route':'ПК-ПК','vary':{'const.req.data.intensity_per_hour':[0.001,0.1]},'metric':'Tc_s'}).json()
     assert len(sw['points'])==2
     assert c.get('/openapi.json').status_code==200
+
+
+# ------------------------------------------------ восстановленные хелперы (дизасм 0x4C30xx)
+def test_helpers_exact():
+    import math as _m
+    assert hx.q_approx(0.0)==pytest.approx(0.499,abs=0.01)
+    assert hx.q_approx(1.0)==pytest.approx(0.165,abs=0.01)
+    assert hx.q_approx(2.0)==pytest.approx(0.0225,abs=0.002)
+    assert hx.q_approx(-1.0)==pytest.approx(1-hx.q_approx(1.0))
+    assert hx.binom_coeff(5,2)==10.0 and hx.binom_coeff(3,5)==1.0
+    assert hx.poisson_term(3,2.0)==pytest.approx(8/6)
+    assert hx.binom_tail_ge2(10,0.2)==pytest.approx(1-0.8**10-10*0.2*0.8**9,rel=1e-6)
+    assert hx.geom_helper(3,1.0)==pytest.approx(1/5)
+    # Erlang-C Pw при a=1, c=2: t=(1^2/2)*2/(2-1)=1; s=1+1=2; Pw=1/3
+    assert hx.erlang_c_wait_prob(2,1.0)==pytest.approx(1/3)
+    # xDSL: при L=Lнорм и V=Vmax -> точно p_bit_maxlen
+    assert hx.pb_xdsl(1e-7,4.5,33600.0,4.5,33600.0,1.0)==pytest.approx(1e-7,rel=0.05)

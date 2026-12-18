@@ -8,9 +8,10 @@ def fspl_db(freq_mhz, r_km):
 
 def erfc(x): return math.erfc(x)
 def pb_from_cn_db(cn_db):
-    # BPSK/QPSK без кодирования: Pb = Q(sqrt(2*Eb/N0)); здесь C/N берётся как Eb/N0 в полосе канала
-    ebn0=10**(cn_db/10.0)
-    return 0.5*math.erfc(math.sqrt(ebn0))
+    # Оригинал использует Q-аппроксимацию 0x4C3188 (0.641*exp(-0.443*(x+0.75)^2));
+    # Pb = Q(sqrt(2*Eb/N0)) при C/N как Eb/N0 в полосе канала.
+    from .helpers import q_approx
+    return q_approx(math.sqrt(2*10**(cn_db/10.0)))
 
 def noise_dbw(bitrate_bps, noise_factor):
     return -174.0+10*math.log10(max(bitrate_bps,1.0))+10*math.log10(max(noise_factor,1e-9))
@@ -156,6 +157,14 @@ def color_map(forbidden, n_groups_hint=None):
         for u in range(n):
             if forbidden[v][u] and color[u]<0: sat[u].add(c)
     return {'colors':color,'n_groups':(max(color)+1 if color else 0), 'groups':[c+1 for c in color]}
+
+def radio_outage_prob(st, margin_db):
+    """P.потерь в РК (Приложение 4): Qapprox(запас_дБ / sigma), sigma из const (обычно 3 дБ).
+    Если sigma<=0 — оригинал пропускает Q-вызов (пропадание канала не учитывается -> 0)."""
+    from .helpers import q_approx
+    sigma=st.const.radio_sigma_db
+    if sigma<=0: return 0.0
+    return q_approx(margin_db/sigma)
 
 def radio_results(st, met=None):
     ze=zone_extremes(st)
