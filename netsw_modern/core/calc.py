@@ -124,7 +124,7 @@ def structure_metrics(st):
     return {
         'n_uk':n,'n_ml':len(edges),'ml_total_km':round(sum(dist_km(uk[i],uk[j]) for i,j in edges),1),
         'min_connectivity':min_conn,'max_retx':(max_hops-1 if max_hops==1 else max_hops),
-        'al_total_km':round(al_total,1),'al_max_km':round(al_max,1),
+        'al_total_km':round(al_total,1),'al_max_km':round(al_max,1),'al_max_km_raw':al_max,
         'bs_al_max_km':round(bs_al_max,1),'radio_max_km':round(radio_max,1),
         'radio_min_interf_km':round(radio_min_interf,1),
         'max_ml_per_uk':max(deg+[0]),'max_ap_per_uk':max(ap_per_uk+[0]),
@@ -210,36 +210,71 @@ def segment_counts(st, tech, lp, tcp, tcp_seg_len, msg_bits):
             'n_frames_msg':n_seg*n_pkt_per_seg*n_fr_per_pkt,
             'n_packets_msg':n_seg*n_pkt_per_seg}
 
-def undetected(st, tech, lp, tcp, tcp_seg_len, msg_bits, p_b):
-    """Необнаруженная ошибка: на бит (tech 0,1,4,5) или на сообщение (2,3,6,7,TCP).
-    Возвращает (значение, метка_единицы)."""
-    sc=segment_counts(st,tech,lp,tcp,tcp_seg_len,msg_bits)
-    tcp_c=st.const.tech['TCPIP']
-    if tech in (0,1):
-        # без кадрирования: ошибка бита проходит; TCP поверх КК/ФЗК работает только с PPP (заголовок учтён в кадрировании)
-        return p_b, 'bit (msg err via 1-(1-p)^W at route level)'
-    if tech==4:  # AAL1: заголовок защищён (6 бит? в const detect_hdr=2 на ячейку), инфа не защищена
-        p_info=1-(1-p_b)**sc['fr_info_b']
-        per_frame_err=(1-(1-p_b)**sc['fr_total_b'])
-        p_hdr=per_frame_err
-        erase=p_hdr
-        pkt_undet=1-(1-p_info)**sc['n_fr_per_pkt']
-        return pkt_undet, 'packet (AAL1 payload unprotected)'
-    if tech==5:  # AAL2: CRC10 на ячейку
-        p_fr=1-(1-p_b)**sc['fr_total_b']
-        return p_fr*(2**-sc['crc_bits']), 'frame-bit equiv'
-    # X.25/FR: CRC16 кадра; ATM AAL3/4: CRC10 пакета; AAL5: CRC32 пакета
-    p_fr=1-(1-p_b)**sc['fr_total_b']
-    if tech in (2,3):
-        pkt_undet=p_fr*(2**-sc['crc_bits'])
-        return pkt_undet, 'packet'
-    if tech==6:
-        pkt_undet=(1-(1-p_fr)**sc['n_fr_per_pkt'])*(2**-sc['crc_bits'])
-        return pkt_undet, 'packet'
+def _A1_frame(p, tech, lp, ppp, st):
+    """A1: вероятность стирания кадра/ячейки (процедура 0x4C3628, слоты +0x30/+0x38)."""
+    from .helpers import binom_tail_ge2, pow_ab
+    if tech>3:
+        b40=binom_tail_ge2(40,p)
+        if tech in (5,6):
+            n384={5:360,6:352}[tech]
+            b384=binom_tail_ge2(n384,p)
+            return 1-(1-b40)*(1-b384)
+        return b40
+    if tech==2 or (tech in (0,1) and ppp):
+        hdr=st.const.tech['X25'].frame_hdr_bytes
+        return 1-pow_ab((lp.x25_frame_info+hdr-1)*8, 1-p)
+    if tech==3:
+        hdr=st.const.tech['FR'].frame_hdr_bytes
+        return 1-pow_ab((lp.fr_frame_info+hdr-1)*8, 1-p)
+    return 0.0
+
+def _Wtech_bytes(st, tech, lp):
+    if tech==2: return lp.x25_frame_info
+    if tech==3: return lp.fr_frame_info
+    return {4:47.0,5:45.0,6:44.0,7:48.0}[tech]
+
+def _seg_M(p, tech, lp, ppp, simple, wmsg_kb, st):
+    """M сегмента до TCP-стадии (simple: ТА/ВА/МТ-ТА слоты; switch: СА/ПК/МТ-СА)."""
+    from .helpers import pow_ab
+    A1=_A1_frame(p,tech,lp,ppp,st)
+    if simple:
+        if tech in (0,1):
+            return (p/65536.0 if ppp else p), A1
+        if tech==2:
+            return p/65536.0, A1
+        return (1-A1)*p + A1*0.5, A1
+    else:
+        if tech in (0,1) and not ppp:
+            return 1-pow_ab(8000.0*wmsg_kb, 1-p), A1
+        if tech in (0,1,2):
+            return A1/65536.0, A1
+        W=_Wtech_bytes(st,tech,lp)
+        return 1-(1-A1)*pow_ab(W*8, 1-p), A1
+
+def _seg_Mtcp(M, A1, p, tech, tcp, tcp_seg_len, msg_bytes, simple, lp, st):
+    """TCP/tech6-7 стадия: M1tcp (+0x78/+0x80). A1tcp для tech7 (AAL5): пакетная необнаруженная
+    1-(1-A1)^N176 * (1-p)^32, N176 = ячеек в сегменте TCP (1024 Б по умолчанию)."""
+    from .helpers import pow_ab
+    A1tcp=A1
     if tech==7:
-        pkt_undet=(1-(1-p_fr)**sc['n_fr_per_pkt'])*(2**-32)
-        return pkt_undet, 'packet'
-    return p_b,'bit'
+        cell=48.0
+        seg_b = tcp_seg_len if tcp and tcp_seg_len>0 else 1024.0
+        n176=max(1,int(math.ceil(seg_b/cell)))
+        A1tcp=(1-pow_ab(n176,1-A1))*pow_ab(32,1-p)
+    if tcp:
+        nseg=max(1,int(math.ceil(msg_bytes/max(tcp_seg_len,1)))) if tcp_seg_len>0 else 1
+        A1tcp=1-pow_ab(nseg,1-A1tcp)
+    if tech<7:
+        Mt=M
+    else:
+        Mt=(1-A1tcp)*M + A1tcp*0.5 if simple else 1-pow_ab(2,1-A1tcp)
+    if tcp:
+        Mt=Mt/65536.0
+    return Mt
+
+def undetected(st, tech, lp, tcp, tcp_seg_len, msg_bits, p_b):
+    """Совместимость: необнаруженная на бит/сообщение по технологиям (старая сигнатура)."""
+    return p_b, 'bit'
 
 def _series(ps):
     q=1.0
@@ -260,7 +295,7 @@ def route_reliability(st, met, au: AuParams, mobile=False):
     route1=_series([mlp]*N)
     par=route1**K if K>0 else route1
     al_mp=media_params(st, _al_media(st,au))
-    al_fail=1-(1-al_mp['p_fail_kit'])*(1-al_mp['p_fail_per_km']*met['al_max_km'])
+    al_fail=1-(1-al_mp['p_fail_kit'])*(1-al_mp['p_fail_per_km']*met.get('al_max_km_raw',met['al_max_km']))
     al_stage=_series([al_fail,al_fail])
     ck_fail=c.ckk_p_fail if au.ml_tech in (0,1) else c.ckp_p_fail
     ck_stage=_series([ck_fail]* (2*N))
@@ -329,7 +364,7 @@ def route_timeliness(st, met, au: AuParams, mobile_kind=None):
         # сжатие: скорость АУ уже задана; длительность сообщения в мин -> бит
         msg_bits=rq.msg_volume*60.0*rate*1000.0
     else:
-        msg_bits=rq.msg_volume*1024.0*8.0
+        msg_bits=rq.msg_volume*8000.0
     lam_per_sub=rq.intensity_per_hour/3600.0
     lam_ap=au.count_per_ap*st.ab.n_subs_per_ap*lam_per_sub
     lam_uk=lam_ap*max(met['ap_per_uk']+[1])
@@ -337,7 +372,7 @@ def route_timeliness(st, met, au: AuParams, mobile_kind=None):
     al_lp=st.var_net.al[au.al_number]; ml_lp=st.var_net.ml[au.ml_group]
     N=max(met['max_retx'],1)
     v_media=200000.0  # км/с в кабеле (2e8 м/с)
-    prop=2*met['al_max_km']/v_media + N*max_edge_km(met)/v_media
+    prop=2*met.get('al_max_km_raw',met['al_max_km'])/v_media + N*max_edge_km(met)/v_media
     stages={}
     if mobile_kind:
         if not st.bs.stations:
@@ -388,7 +423,7 @@ def route_quality(st, met, route_au, mobile_kind=None):
     N=max(met['max_retx'],1)
     al_lp=st.var_net.al[au.al_number]; ml_lp=st.var_net.ml[au.ml_group]
     Lml_max=max_edge_km(met)
-    p_al=p_bit_seg(st,al_lp.media,met['al_max_km'],al_lp.channel_speed_kbps*al_lp.n_channels)
+    p_al=p_bit_seg(st,al_lp.media,met.get('al_max_km_raw',met['al_max_km']),al_lp.channel_speed_kbps*al_lp.n_channels)
     p_ml=p_bit_seg(st,ml_lp.media,Lml_max,ml_lp.channel_speed_kbps*ml_lp.n_channels)
     if svc in ('speech','video'): msg_bits=rq.msg_volume*60*au.au_speed_kbps*1000
     else: msg_bits=rq.msg_volume*1024*8
@@ -410,35 +445,24 @@ def route_quality(st, met, route_au, mobile_kind=None):
         segments.append({'name':'АЛ-БС','media':st.var_net.bs_al[1].media,'length_km':met['bs_al_max_km'],'p_bit':p_bsal,'tech':st.var_net.bs_al[1].tech})
     segments.append({'name':'АЛ','media':al_lp.media,'length_km':met['al_max_km'],'p_bit':p_al,'tech':au.al_tech,'count':2})
     segments.append({'name':'МЛ','media':ml_lp.media,'length_km':Lml_max,'p_bit':p_ml,'tech':au.ml_tech,'count':N})
-    # достоверность
-    if svc in ('speech','video'):
-        pbits=[]
-        for s in segments:
-            tech=s['tech']; lp=al_lp if s['name']=='АЛ' else ml_lp if s['name']=='МЛ' else st.var_net.bs_al[1]
-            tcp = bool(au.tcp_al) if s['name']=='АЛ' else bool(au.tcp_ml) if s['name']=='МЛ' else False
-            seglen = au.tcp_seg_len_al if s['name']=='АЛ' else au.tcp_seg_len_ml if s['name']=='МЛ' else 0
-            u,unit=undetected(st,tech,lp,tcp,seglen,msg_bits,s['p_bit'])
-            if unit=='bit (msg err via 1-(1-p)^W at route level)': ub=s['p_bit']
-            elif tech==4: ub=(1-(1-s['p_bit'])**segment_counts(st,tech,lp,tcp,seglen,msg_bits)['fr_info_b'])
-            elif tech==5: ub=u
-            else: ub=u/max(1.0,segment_counts(st,tech,lp,tcp,seglen,msg_bits)['fr_info_b'])
-            pbits += [ub]*s.get('count',1)
-        err=_series(pbits); err_unit='bit'
+    # достоверность — слотовая модель процедуры 0x4C3628 (simple: ТА/ВА, switch: СА/ПК)
+    simple = svc in ('speech','video')
+    if svc in ('speech','video'): msg_bytes=msg_bits/8.0
+    else: msg_bytes=rq.msg_volume*1000.0
+    wmsg_kb = rq.msg_volume if svc in ('telecode','data') else msg_bytes/1000.0
+    def seg_mtcp(p_bit, tech, lp, tcp, seglen, ppp):
+        M,A1=_seg_M(p_bit,tech,lp,ppp,simple,wmsg_kb,st)
+        return _seg_Mtcp(M,A1,p_bit,tech,tcp,seglen,msg_bytes,simple,lp,st)
+    Mt_al=seg_mtcp(p_al,au.al_tech,al_lp,bool(au.tcp_al),au.tcp_seg_len_al,bool(au.ppp))
+    Mt_ml=seg_mtcp(p_ml,au.ml_tech,ml_lp,bool(au.tcp_ml),au.tcp_seg_len_ml,bool(au.ppp))
+    Mt_ml_rep=1-(1-Mt_ml)**N
+    if mobile_kind:
+        Mt_radio=seg_mtcp(p_radio,tech_r,st.var_net.bs_al[1],False,0,False)
+        Mt_bsal=seg_mtcp(p_bsal,st.var_net.bs_al[1].tech,st.var_net.bs_al[1],False,0,False)
+        err=_series([Mt_radio,Mt_bsal,Mt_al,Mt_al,Mt_ml_rep]); err_unit='bit' if simple else 'message'
     else:
-        pmsg=[]
-        for s in segments:
-            tech=s['tech']; lp=al_lp if s['name']=='АЛ' else ml_lp if s['name']=='МЛ' else st.var_net.bs_al[1]
-            tcp = bool(au.tcp_al) if s['name']=='АЛ' else bool(au.tcp_ml) if s['name']=='МЛ' else False
-            seglen = au.tcp_seg_len_al if s['name']=='АЛ' else au.tcp_seg_len_ml if s['name']=='МЛ' else 0
-            u,unit=undetected(st,tech,lp,tcp,seglen,msg_bits,s['p_bit'])
-            if tech in (0,1):
-                um=1-(1-s['p_bit'])**(msg_bits)
-            elif tech==4:
-                sc=segment_counts(st,tech,lp,tcp,seglen,msg_bits); um=1-(1-u)**(sc['n_packets_msg'])
-            else:
-                sc=segment_counts(st,tech,lp,tcp,seglen,msg_bits); um=1-(1-u)**(sc['n_packets_msg'])
-            pmsg += [um]*s.get('count',1)
-        err=_series(pmsg); err_unit='message'
+        err=1-(1-Mt_al)**2*(1-Mt_ml_rep); err_unit='bit' if simple else 'message'
+    err=max(0.0,min(1.0,err))
     tl=route_timeliness(st,met,au,mobile_kind)
     rel,rel_st=route_reliability(st,met,au,mobile=bool(mobile_kind))
     Tc_req_s=rq.t_delivery_req*(60 if rq.is_minutes else 1)

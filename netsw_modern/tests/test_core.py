@@ -29,7 +29,7 @@ def test_structure_matches_rez(st, met):
 def test_quality_vs_rez(st, met):
     r={x['route']:x for x in calc.all_routes(st,met)}
     assert r['СА-СА']['err']==pytest.approx(1.38e-6, rel=0.1)     # rez: 0.000001
-    assert r['ПК-ПК']['err']==pytest.approx(0.001344, rel=0.05)   # rez: 0.001344
+    assert r['ПК-ПК']['err']==pytest.approx(0.001344, rel=0.01)   # rez: 0.001344 (точность из дизасма: 8000 бит/Кбайт)
     assert r['ТА-ТА']['Tc_s']>=999999                              # rez: 16669.7 мин (перегрузка, потолок стадии)
     assert r['ПК-ПК']['Tc_s']>=999999
     assert r['СА-СА']['Tc_s']<10                                    # rez: 0.247 с (у нас 0.74 с)
